@@ -245,6 +245,26 @@ fn install_update(path: String) -> Result<(), String> {
     std::process::exit(0);
 }
 
+/// 导出检测报告：弹出系统"另存为"对话框，用户选定路径后写入 UTF-8（带 BOM）文本。
+/// 用户取消对话框返回 Ok(None)；写入失败返回 Err。
+#[tauri::command]
+fn export_report(contents: String, default_name: String) -> Result<Option<String>, String> {
+    let path = rfd::FileDialog::new()
+        .set_title("导出检测报告")
+        .set_file_name(&default_name)
+        .add_filter("Markdown (*.md)", &["md"])
+        .add_filter("文本文件 (*.txt)", &["txt"])
+        .save_file();
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    // UTF-8 BOM：老版 Windows 记事本不认无 BOM 的 UTF-8 中文
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(contents.as_bytes());
+    std::fs::write(&path, bytes).map_err(|e| format!("写入文件失败: {}", e))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 /// 查询某 tag 的云端构建状态（GitHub Actions）
 #[tauri::command]
 fn ci_status(tag: String) -> Result<String, String> {
@@ -535,6 +555,7 @@ fn main() {
             ci_status,
             release_ready,
             table_detail,
+            export_report,
             publish_release
         ])
         .run(tauri::generate_context!())

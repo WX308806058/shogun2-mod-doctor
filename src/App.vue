@@ -113,6 +113,13 @@
       </div>
       <div class="tools">
         <span class="ver">v{{ appVersion }}</span>
+        <span v-if="exportMsg" class="export-msg" :class="{ err: exportMsg.startsWith('⚠') }">{{ exportMsg }}</span>
+        <button
+          class="ghost"
+          :disabled="!report || exporting"
+          :title="report ? '导出 Markdown 检测报告' : '请先扫描'"
+          @click="exportReport"
+        ><span v-if="exporting" class="spin"></span>{{ exporting ? "导出中…" : "导出报告" }}</button>
         <button class="ghost" :disabled="checking" @click="checkUpdate"><span v-if="checking" class="spin"></span>{{ checking ? "检查中…" : "检查更新" }}</button>
         <button class="ghost" @click="openPublish">发布新版</button>
       </div>
@@ -401,6 +408,92 @@ async function runScan() {
 function levelText(l: string): string {
   return { ERROR: "严重", WARN: "警告", INFO: "提示", OK: "正常" }[l] ?? l;
 }
+
+/* ---------- 导出检测报告 ---------- */
+const exporting = ref(false);
+const exportMsg = ref("");
+let exportTimer: ReturnType<typeof setTimeout> | undefined;
+
+function showExportMsg(msg: string) {
+  exportMsg.value = msg;
+  if (exportTimer) clearTimeout(exportTimer);
+  exportTimer = setTimeout(() => { exportMsg.value = ""; }, 8000);
+}
+
+/// Markdown 表格单元格内的 "|" 需转义，否则会破坏表格结构；换行符替换为空格，防止表格行被拆断
+function cell(s: string): string {
+  return s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
+function buildReportMarkdown(r: ScanReport, ver: string): string {
+  const lines: string[] = [];
+  lines.push("# 幕府将军2 Mod 冲突检测报告");
+  lines.push("");
+  lines.push(`- 扫描时间：${r.scannedAt}`);
+  lines.push(`- 游戏目录：${r.gameDir}`);
+  lines.push("");
+  lines.push("## 概览");
+  lines.push("");
+  lines.push("| 扫描包 | 健康 | 异常包 | 启用 mod | 严重 | 警告 |");
+  lines.push("| --- | --- | --- | --- | --- | --- |");
+  lines.push(`| ${r.packsTotal} | ${r.packsOk} | ${r.packsBad} | ${r.modsEnabled} | ${r.errors} | ${r.warnings} |`);
+  lines.push("");
+  lines.push("## 一、科技生态完整性");
+  lines.push("");
+  if (r.tech.length) {
+    for (const t of r.tech) lines.push(`- 【${levelText(t.level)}】${t.msg}`);
+  } else {
+    lines.push("未检测到科技表覆盖");
+  }
+  lines.push("");
+  lines.push("## 二、包与表结构健康");
+  lines.push("");
+  if (r.findings.length) {
+    lines.push("| 级别 | 包 | 问题 |");
+    lines.push("| --- | --- | --- |");
+    for (const f of r.findings) lines.push(`| ${levelText(f.level)} | ${cell(f.pack)} | ${cell(f.msg)} |`);
+  } else {
+    lines.push("全部包结构正常，无异常表");
+  }
+  lines.push("");
+  lines.push("## 三、同名表覆盖冲突");
+  lines.push("");
+  if (r.conflicts.length) {
+    lines.push("| 级别 | 覆盖链 | db 表 | 结论 |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const c of r.conflicts) {
+      lines.push(`| ${levelText(c.level)} | ${cell(c.chain.join(" → "))} | ${cell(c.table)} | ${cell(c.note)} |`);
+    }
+  } else {
+    lines.push("无多包同名表覆盖");
+  }
+  lines.push("");
+  lines.push("---");
+  lines.push("");
+  lines.push(`由 幕府将军2 Mod 冲突检测器 v${ver} 生成`);
+  return lines.join("\n");
+}
+
+async function exportReport() {
+  if (!report.value || exporting.value) return;
+  exporting.value = true;
+  try {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const contents = buildReportMarkdown(report.value, appVersion.value || "?");
+    const saved = await invoke<string | null>("export_report", {
+      contents,
+      defaultName: `mod-conflict-report-${stamp}.md`,
+    });
+    if (saved) showExportMsg(`✔ 报告已保存：${saved}`);
+    // saved 为 null 表示用户取消了对话框，静默返回
+  } catch (e) {
+    showExportMsg("⚠ 导出失败：" + String(e));
+  } finally {
+    exporting.value = false;
+  }
+}
 </script>
 
 <style>
@@ -445,6 +538,8 @@ button.ghost:hover { background: #eef4ff; }
 button.primary { padding: 7px 18px; background: #2563eb; color: #fff; border: none; border-radius: 6px; font-size: 13px; cursor: pointer; }
 button.primary:hover { background: #1d4fd8; }
 button:disabled { opacity: .55; cursor: wait; }
+.export-msg { font-size: 12px; color: #1e8449; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.export-msg.err { color: #c0392b; }
 .modal.left { text-align: left; width: 560px; }
 .modal.left h3 { margin-bottom: 10px; }
 .status-line { font-size: 12.5px; color: #667; margin: 8px 0 2px; }
